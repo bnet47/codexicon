@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/new?template_name=codexicon&amp;template_owner=bnet47"><strong>Use this template →</strong></a>
+  <a href="docs/scaffolding.md"><strong>Create a clean starter →</strong></a>
   ·
   <a href="#adopt-into-an-existing-repository"><strong>Adopt into an existing repo →</strong></a>
 </p>
@@ -36,7 +36,7 @@
 
 | Start clean or adopt safely | Route work by intent | Verify before external effect |
 |---|---|---|
-| Use the GitHub template for a new project, or inspect compatibility before integrating into an established repository. | Match the workflow to uncertainty and risk, from discovery through implementation, review, and release readiness. | Require fresh evidence before commits, pushes, deployments, messages, spend, or production changes. |
+| Generate a clean starter for a new project, or inspect compatibility before integrating into an established repository. | Match the workflow to uncertainty and risk, from discovery through implementation, review, and release readiness. | Require fresh evidence before commits, pushes, deployments, messages, spend, or production changes. |
 
 <p align="center">
   <a href="https://github.com/bnet47/codexicon/releases/latest"><img src="https://img.shields.io/github/v/release/bnet47/codexicon?display_name=tag&amp;label=latest%20release" alt="Latest Codexicon release"></a>
@@ -52,7 +52,7 @@
 | Create a new project | Adopt into an established repository |
 |---|---|
 | Begin with a clean harness, define the product before the stack, then initialize only what the project needs. | Inspect compatibility first, preserve project-owned work, and apply only reviewed harness files. |
-| **[Create from the GitHub template →](https://github.com/new?template_name=codexicon&template_owner=bnet47)** | **[Read the adoption guide →](docs/codex.md#adoption-diagnostics-and-updates)** |
+| **[Follow the clean starter guide →](docs/scaffolding.md)** | **[Read the adoption guide →](docs/codex.md#adoption-diagnostics-and-updates)** |
 
 Codexicon is intentionally not an application starter or a framework opinion. It gives Codex durable operating rules, progressive workflows, canonical checks, and clear authority boundaries—then leaves product and technology choices to the evidence in the project.
 
@@ -91,26 +91,10 @@ The harness also keeps external context in its proper place: integrations begin 
 
 ### New repository
 
-1. Select **[Use this template](https://github.com/new?template_name=codexicon&template_owner=bnet47)** and create a repository.
-2. Open Codex at the repository root.
-3. Review `AGENTS.md`, `.codex/config.toml`, and `.codex/hooks.json` before trusting the project configuration.
-4. Verify the baseline:
-
-```bash
-# POSIX
-./scripts/lint.sh
-./scripts/test.sh
-./scripts/security.sh
-```
-
-```powershell
-# Native Windows
-./scripts/lint.ps1
-./scripts/test.ps1
-./scripts/security.ps1
-```
-
-5. Define the project:
+1. In a reviewed Codexicon checkout, run `python scripts/codexicon.py scaffold ../my-project`.
+2. From the new directory, run `python scripts/codexicon.py doctor`.
+3. Open Codex there. Review `AGENTS.md`, `.codex/config.toml`, and `.codex/hooks.json` before trusting the project configuration.
+4. Define the project:
 
 ```text
 $discover
@@ -121,7 +105,7 @@ Constraints: [real constraints].
 Out of scope: [non-goals].
 ```
 
-6. Initialize the real stack after approving the charter:
+5. Initialize the real stack after approving the charter:
 
 ```text
 $init Configure this repository from the active SPEC.md contract. Recommend the
@@ -130,18 +114,13 @@ configure equivalent CI checks, and explain any irreversible choice before
 making it. Do not add hosting or deploy anything unless I ask.
 ```
 
-For a local clean copy that must not inherit this repository's development
-contract or internal records, run the reviewed scaffold command from a trusted
-Codexicon checkout:
+After initialization, run `python scripts/codexicon.py verify` in the project root.
+See the [starter smoke test](docs/scaffolding.md#starter-smoke-test) for the
+v2.11.0 pre-init check and the candidate's improved verification.
 
-```bash
-python scripts/codexicon.py scaffold /path/to/new-project
-python scripts/codexicon.py doctor --root /path/to/new-project
-```
-
-See [clean Codexicon starters](docs/scaffolding.md) for the exact allowlist and
-the protected-path and existing-target safety rules. The generated project
-starts with `$discover`.
+GitHub’s [Use this template](https://github.com/new?template_name=codexicon&template_owner=bnet47)
+button copies the maintainer source. Generate your project from that copy with
+`scaffold` to omit the source development records.
 
 ### Adopt into an existing repository
 

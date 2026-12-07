@@ -15,10 +15,9 @@ Do not add provider accounts, API keys, databases, or deployment services before
 
 ## 1. Create a clean project copy
 
-Use your normal template or repository creation flow. For a new local project, start with a fresh Git repository rather than retaining template history. Git initialization, remotes, commits, and pushes are explicit actions: ask Codex for them when wanted.
-
-When the source checkout is the Codexicon repository itself, create a clean
-starter instead of copying its development state:
+Generate a clean project from a reviewed Codexicon checkout. A copy made with
+GitHub’s template button still includes the maintainer's development records.
+Use it as the source for the following commands:
 
 ```bash
 python scripts/codexicon.py scaffold /path/to/new-project
@@ -35,25 +34,10 @@ For an established repository, do not copy the template over it. From a separate
 
 Open the resulting directory in Codex from its root. Review and trust `.codex/config.toml` and `.codex/hooks.json`; project configuration and hooks do not run until the project is trusted.
 
-Before changing the template, confirm its baseline:
-
-```bash
-./scripts/lint.sh
-./scripts/test.sh
-./scripts/security.sh
-```
-
-On native Windows:
-
-```powershell
-./scripts/lint.ps1
-./scripts/test.ps1
-./scripts/security.ps1
-```
-
-All three commands should pass. At this stage they validate the template and its Codex safeguards, not an application stack.
-
-`python scripts/codexicon.py doctor` diagnoses harness structure without assuming the project is still an unconfigured template. `python scripts/codexicon.py verify` runs the platform-native lint, test, and security scripts in canonical order.
+Before initialization, use the [starter smoke test](docs/scaffolding.md#starter-smoke-test)
+for the version you generated. After `$init` configures the application, run
+`python scripts/codexicon.py verify` from the project root. It runs the
+platform-native lint, test, and security commands in canonical order.
 
 ## 2. Define the project before the technology
 

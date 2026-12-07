@@ -1,6 +1,6 @@
 # Clean Codexicon starters
 
-The template repository contains its own development contract, task ledger, historical briefs, checkpoints, and evaluation material. A new project should not inherit that state.
+Generate a clean starter from a reviewed Codexicon checkout. GitHub’s template button copies the maintainer source, including its development contract and task ledger.
 
 From a trusted local Codexicon checkout, create a clean starter with:
 
@@ -21,10 +21,19 @@ The starter carries the reusable Codex configuration, hooks, agent profiles, ski
 
 ## Starter smoke test
 
-Run the manager's local structural diagnostic from the new project:
+From the new project root, run the structural diagnostic:
 
 ```bash
-python scripts/codexicon.py doctor --root /path/to/new-project
+python scripts/codexicon.py doctor
 ```
 
-The diagnostic may report informational source-manifest output, but it must report zero errors. The first product step remains `$discover`, which creates the new project's active root `SPEC.md`; `$init` then replaces the project command stubs after the contract is approved.
+Check for zero errors in the diagnostic. Open the new directory in Codex and
+run `$discover` to create the project's contract. Then run `$init` to connect
+the lint and test commands to the application. After initialization, run
+`python scripts/codexicon.py verify` from the new project root.
+
+On the published [v2.11.0 release](https://github.com/bnet47/codexicon/releases/tag/v2.11.0), the clean starter's lint wrapper
+references a maintainer validator that the scaffold omits. Use `doctor` for
+the pre-init structural check on that release. The
+[v2.12.0 release candidate](https://github.com/bnet47/codexicon/blob/fed4af8b4a24a5cf524067bf0b113e56dc6bb3c7/docs/scaffolding.md)
+adds working pre-init lint and smoke checks.
