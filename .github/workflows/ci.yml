@@ -31,6 +31,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Diagnose harness configuration
         run: python scripts/codexicon.py doctor --root .
+      - name: Verify tracked POSIX entry-point modes
+        if: runner.os != 'Windows'
+        run: python scripts/validate_template.py --ship-modes
       - name: Lint and structural checks (POSIX)
         if: runner.os != 'Windows'
         run: ./scripts/lint.sh

@@ -188,10 +188,21 @@ def _artifact_identity(starter: Path, version: str, manifest: dict[str, Any]) ->
     if generated_manifest != expected_manifest:
         raise ReleaseCheckError("starter manifest is not the expected source manifest projection")
 
+    digest, files = artifact_file_identity(starter, paths)
+    return {
+        "version": version,
+        "manifest_sha256": _sha256_bytes(manifest_bytes),
+        "artifact_sha256": digest,
+        "files": files,
+    }
+
+
+def artifact_file_identity(root: Path, paths: list[Path]) -> tuple[str, list[dict[str, str]]]:
+    """Hash the caller-validated artifact paths using the release digest format."""
     files: list[dict[str, str]] = []
     artifact_hash = hashlib.sha256()
     for path in paths:
-        relative = _relative(path, starter)
+        relative = _relative(path, root)
         content = path.read_bytes()
         digest = _sha256_bytes(content)
         files.append({"path": relative, "sha256": digest})
@@ -200,12 +211,7 @@ def _artifact_identity(starter: Path, version: str, manifest: dict[str, Any]) ->
         artifact_hash.update(encoded_path)
         artifact_hash.update(len(content).to_bytes(8, "big"))
         artifact_hash.update(content)
-    return {
-        "version": version,
-        "manifest_sha256": _sha256_bytes(manifest_bytes),
-        "artifact_sha256": artifact_hash.hexdigest(),
-        "files": files,
-    }
+    return artifact_hash.hexdigest(), files
 
 
 def starter_identity(root: Path, version: str, manifest: dict[str, Any]) -> dict[str, Any]:

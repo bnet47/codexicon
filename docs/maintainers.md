@@ -59,6 +59,10 @@ The current first-party comparison protocol is
 pilot preserves the current defaults and records its missing live signals in
 the linked evaluation reports.
 
+The end-to-end campaign validates pinned starter artifacts and runs positive
+controls before scoring assigned tasks. Use its dry run to inspect the
+workload matrix, then compare against the dated [scorecard](evals/harness-comparison.md).
+
 ## Updating initialized-project verification guidance
 
 Keep `$init`, `agent_docs/operations.md`, and `docs/build-contracts.md`

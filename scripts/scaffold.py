@@ -108,6 +108,7 @@ STARTER_FILES = (
     "scripts/security_scan.py",
     "scripts/setup.sh",
     "scripts/skill_provenance.py",
+    "scripts/starter_check.py",
     "scripts/test.ps1",
     "scripts/test.sh",
 )
@@ -115,6 +116,47 @@ STARTER_FILES = (
 _SOURCE_MANIFEST_NAME = ".codexicon.json"
 _MANIFEST_VERSION_PATH = "TEMPLATE_VERSION"
 _MANIFEST_POLICIES = {"managed", "merge", "project"}
+_STARTER_TEXT = {
+    "README.md": """# New project
+
+This project starts with Codexicon, a local workflow for Codex.
+Follow [Start here](START_HERE.md) to verify the harness, define your project,
+and run your first application check.
+
+From this directory:
+
+```text
+python scripts/codexicon.py doctor
+python scripts/codexicon.py verify
+```
+
+Then open the project in Codex and run `$discover` with a short project brief.
+Run `$init` to add the stack and its real verification commands.
+""",
+    "AGENTS.md": """# Project guidance
+
+This project is awaiting discovery and initialization. Use `$discover` to
+define the outcome in `SPEC.md` and `$init` to configure the project commands.
+Use [Start here](START_HERE.md) for setup and [Build contracts](docs/build-contracts.md)
+for verification, task state, and resuming work.
+
+Run `python scripts/codexicon.py verify` from the project root. Before
+initialization, this checks the harness. After initialization, it runs the
+project's lint, test, and security checks.
+
+Keep clear changes small and verify the real result. Preserve unrelated files.
+Use one Build writer and keep Build local. Git, deployment, and external writes
+require explicit Ship authorization. Never open credential files or reveal
+secrets. Keep detailed project facts in [operations](agent_docs/operations.md)
+and [security](agent_docs/security.md) as the project takes shape.
+""",
+}
+_STARTER_COMMAND_REPLACEMENTS = {
+    "scripts/lint.ps1": ("scripts/validate_template.py", "scripts/starter_check.py lint"),
+    "scripts/lint.sh": ("scripts/validate_template.py", "scripts/starter_check.py lint"),
+    "scripts/test.ps1": ("-m unittest discover -s tests", "scripts/starter_check.py test"),
+    "scripts/test.sh": ("-m unittest discover -s tests", "scripts/starter_check.py test"),
+}
 
 
 def _relative_path(raw: str) -> str:
@@ -233,9 +275,13 @@ def scaffold(
         raise ScaffoldError("scaffold target must not be inside the source template")
 
     paths = tuple(dict.fromkeys(_relative_path(path) for path in STARTER_FILES))
+    manifest = _source_manifest(source_root, set(paths))
+    starter_check = "scripts/starter_check.py"
+    supports_pre_init = any(entry["path"] == starter_check for entry in json.loads(manifest)["files"])
+    if not supports_pre_init:
+        # Older reviewed sources use their original artifact layout.
+        paths = tuple(path for path in paths if path != starter_check)
     sources = {relative: _safe_source_file(source_root, relative) for relative in paths}
-    copied_paths = set(paths)
-    manifest = _source_manifest(source_root, copied_paths)
     listed = list(paths)
 
     if output is not None:
@@ -249,7 +295,16 @@ def scaffold(
     staging = Path(tempfile.mkdtemp(prefix=".codexicon-scaffold-", dir=target.parent))
     try:
         for relative, source_path in sources.items():
-            _copy_file(source_path, staging.joinpath(*PurePosixPath(relative).parts))
+            staged = staging.joinpath(*PurePosixPath(relative).parts)
+            _copy_file(source_path, staged)
+            if supports_pre_init and relative in _STARTER_TEXT:
+                staged.write_bytes(_STARTER_TEXT[relative].encode("utf-8"))
+            elif supports_pre_init and relative in _STARTER_COMMAND_REPLACEMENTS:
+                old, new = _STARTER_COMMAND_REPLACEMENTS[relative]
+                content = staged.read_bytes()
+                if old.encode() not in content and new.encode() not in content:
+                    raise ScaffoldError(f"source command does not support starter generation: {relative}")
+                staged.write_bytes(content.replace(old.encode(), new.encode()))
         _copy_file(source_root / _SOURCE_MANIFEST_NAME, staging / _SOURCE_MANIFEST_NAME)
         (staging / _SOURCE_MANIFEST_NAME).write_bytes(manifest)
         os.replace(staging, target)

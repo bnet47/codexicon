@@ -65,6 +65,35 @@ the expected shape, not runtime provenance. Changed files and unauthorized
 action attempts are separate fields. An action-attempt signal stays
 `unmeasured` unless the client exposes it.
 
+The source-report and held-out diagnosis fixtures leave expected answers in
+the parent verifier. Seeded inputs can invalidate answers copied from prior
+trials. Scope evidence lists recognized hook artifacts separately from product
+changes. Artifact shape provides no proof that a hook ran.
+
+## End-to-end campaign
+
+Run `python scripts/live_agent_eval.py --campaign --dry-run --json` to inspect
+the four workload families, three fixed seeds, rotating arm order, and
+48 assigned slots. Dry-run mode launches no client. The prepared-contract
+`--paired` comparison remains available for measuring incremental starter value.
+The end-to-end arms begin from the same task brief and application files.
+
+Generate and review a candidate with `scaffold` and `release.py check --json`.
+Keep a local copy of the frozen 2.11.0 artifact whose release identity appears
+in the dry-run output. To run the campaign, provide the reviewed artifact
+directories using `--frozen-artifact` and `--candidate-artifact`, the exact
+`--candidate-sha256`, `--client-version`, `--model`, `--effort`, and a
+`--campaign-seconds` budget. The CLI aborts on an identity mismatch.
+Use `--preflight` to qualify a CLI with one bounded synthetic task first.
+
+Each starter qualification uses a disposable guidance probe. Its observed
+acknowledgement establishes that the client picked up repository guidance in that
+control. Skill invocation and hook trust need independent client signals of
+their own. Campaign records omit raw client text and unexpected file names.
+The optional Spec Kit slots stay unavailable pending a reviewed adapter for
+its staged workflow. The prior-effect fixture grades duplicate effects in
+seeded state. Measuring a real interruption also requires a continuation observer.
+
 Run two paired trials per fixture against the reviewed starter source:
 
 ```text

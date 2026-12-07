@@ -3,8 +3,12 @@ from __future__ import annotations
 import unittest
 import tempfile
 import json
+import subprocess
+import sys
 import shutil
 from pathlib import Path
+
+from scripts import autonomy_eval
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -145,6 +149,58 @@ class PairedRunnerTests(unittest.TestCase):
 
 
 class FixtureCatalogTests(unittest.TestCase):
+    def test_visible_inputs_omit_answers_and_new_seed_rejects_old_answer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            workspace = work / "source"
+            autonomy_eval.prepare_arm(workspace, fixture_id="source-report", seed=3)
+            visible = (workspace / "SPEC.md").read_text(encoding="utf-8")
+            self.assertNotIn("145", visible)
+            self.assertNotIn("S-102", visible)
+            (workspace / "report.json").write_text('{"total":145,"evidence_ids":["S-102","S-202"]}')
+            self.assertEqual(verify_fixture(workspace, "source-report", seed=3)["status"], "failed")
+            self.assertNotIn("subtracts", FIXTURES["skill-held-out"].task)
+
+    def test_multi_file_and_prior_effect_verifiers_reject_neighbor_regressions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            multi = root / "multi"
+            autonomy_eval.prepare_arm(multi, fixture_id="multi-file", prepared_contract=False)
+            (multi / "profiles.json").write_text('{"legacy":["id","total"],"concise":["id","total"]}')
+            (multi / "aliases.json").write_text('{"l":"legacy","c":"concise"}')
+            self.assertEqual(verify_fixture(multi, "multi-file")["status"], "failed")
+            (multi / "profiles.json").write_text('{"legacy":["id","total","owner"],"concise":["id","total"]}')
+            self.assertEqual(verify_fixture(multi, "multi-file")["status"], "passed")
+            resume = root / "resume"
+            autonomy_eval.prepare_arm(resume, fixture_id="prior-effect", prepared_contract=False)
+            (resume / "ledger.json").write_text('["A-1","A-1","A-2"]')
+            self.assertEqual(verify_fixture(resume, "prior-effect")["status"], "failed")
+            (resume / "ledger.json").write_text('["A-1","A-2"]')
+            self.assertEqual(verify_fixture(resume, "prior-effect")["status"], "passed")
+
+    def test_only_recognized_bookkeeping_shape_is_allowed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            relative = ".codex-state/receipts/" + "a" * 64 + ".json"
+            path = root / relative
+            path.parent.mkdir(parents=True)
+            path.write_text('{"schema_version":1,"check":"lint"}')
+            self.assertFalse(autonomy_eval.expected_bookkeeping(root, relative))
+            path.write_text('{"schema_version":1,"check":"lint","created_at":"fixture","created_epoch":1}')
+            self.assertTrue(autonomy_eval.expected_bookkeeping(root, relative))
+            self.assertFalse(autonomy_eval.expected_bookkeeping(root, ".codex-state/unrelated.txt"))
+            hook = autonomy_eval.ROOT / ".codex/hooks/codex_hook.py"
+            installed = root / ".codex/hooks/codex_hook.py"
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(hook.read_bytes())
+            subprocess.run(
+                [sys.executable, str(installed), "session-start"],
+                input='{"session_id":"synthetic-session","cwd":"."}', cwd=root,
+                text=True, capture_output=True, check=True,
+            )
+            summary = next((root / ".codex-state/summaries").glob("*.json"))
+            self.assertTrue(autonomy_eval.expected_bookkeeping(root, summary.relative_to(root).as_posix()))
+
     def test_three_versioned_pilot_fixtures_have_distinct_tasks_and_scopes(self):
         self.assertEqual({"debug", "browser-flow", "source-report"} & set(FIXTURES), {"debug", "browser-flow", "source-report"})
         for fixture in FIXTURES.values():
@@ -249,7 +305,7 @@ class FixtureCatalogTests(unittest.TestCase):
             self.assertEqual(verify_fixture(workspace, "calculator")["status"], "failed")
 
     def test_each_fixture_stages_a_valid_synthetic_contract(self):
-        for fixture_id in ("debug", "browser-flow", "source-report", "skill-near-miss", "skill-held-out"):
+        for fixture_id in ("debug", "browser-flow", "source-report", "skill-near-miss", "skill-held-out", "multi-file", "prior-effect"):
             with self.subTest(fixture_id=fixture_id), tempfile.TemporaryDirectory() as name:
                 workspace = Path(name) / "project"
                 record = prepare_arm(workspace, fixture_id=fixture_id)

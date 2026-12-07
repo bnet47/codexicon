@@ -859,6 +859,7 @@ def run_install(
     *,
     apply: bool,
     update: bool,
+    summarize: bool = False,
 ) -> int:
     source_root = source_root.resolve()
     target_root = target_root.resolve()
@@ -886,6 +887,14 @@ def run_install(
         update=update,
     )
     print_actions(actions)
+    if summarize:
+        conflicts = next_lock["unresolved"]
+        preserved = sum(item["action"] == "preserve" for item in actions)
+        compatible = len(actions) - preserved - len(conflicts)
+        print(f"[codexicon] {compatible} compatible, {preserved} project-owned, {len(conflicts)} need attention.")
+        if conflicts:
+            print("[codexicon] Review unresolved paths: " + ", ".join(conflicts))
+        print("[codexicon] Run the target project's existing checks before applying or resolving the plan.")
     if not apply:
         print("[codexicon] Read-only plan. Re-run with --apply to perform listed create/update/remove actions.")
         return 2 if next_lock["unresolved"] else 0
@@ -2152,7 +2161,8 @@ def validate_task_evidence(
 
 
 def _completion_evidence_issues(
-    root: Path, rows: Sequence[dict[str, Any]], contract: ContractDetails
+    root: Path, rows: Sequence[dict[str, Any]], contract: ContractDetails,
+    *, task_audit: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], set[str], set[str]]:
     issues: list[str] = []
     covered: set[str] = set()
@@ -2160,6 +2170,7 @@ def _completion_evidence_issues(
     for row in rows:
         if row["state"] != "DONE":
             continue
+        declared_checks = _declared_command_identities(str(row["verification"]))
         try:
             evidence = validate_task_evidence(root, row, row["evidence"], contract=contract)
             declared_tokens = {
@@ -2175,9 +2186,36 @@ def _completion_evidence_issues(
                 raise CodexiconError(
                     f"task evidence for {row['id']} requires a successful check for every declared verification command"
                 )
-        except CodexiconError as exc:
-            issues.append(str(exc))
+        except (CodexiconError, OSError) as exc:
+            reason = (
+                f"task evidence for {row['id']} could not read its declared scope"
+                if isinstance(exc, OSError) else str(exc)
+            )
+            issues.append(reason)
+            if task_audit is not None:
+                try:
+                    raw_receipt = _evidence_value(row["evidence"])
+                    ids = raw_receipt.get("acceptance_ids", raw_receipt.get("acceptance"))
+                except CodexiconError:
+                    ids = None
+                task_audit.append({
+                    "task_id": row["id"],
+                    "status": "missing" if not row["evidence"] else "stale" if " is stale:" in reason else "invalid",
+                    "reason": reason,
+                    "acceptance_ids": sorted({
+                        item for item in ids if isinstance(item, str) and item in contract.acceptance
+                    }) if isinstance(ids, list) else [],
+                    "declared_checks": declared_checks,
+                })
             continue
+        if task_audit is not None:
+            task_audit.append({
+                "task_id": row["id"],
+                "status": "current",
+                "reason": "",
+                "acceptance_ids": evidence["acceptance_ids"],
+                "declared_checks": declared_checks,
+            })
         covered.update(evidence["acceptance_ids"])
         final_checks.update(
             check["identity"] for check in evidence["checks"] if check["identity"] in CANONICAL_CHECKS
@@ -2830,24 +2868,33 @@ def _queue_payload(selection: QueueSelection) -> dict[str, Any]:
     }
 
 
-def tasks_next(root: Path, *, json_output: bool = False) -> int:
+def tasks_next(root: Path, *, json_output: bool = False, audit_evidence: bool = False) -> int:
     root = root.resolve()
     _, rows, _, _ = task_rows(root)
     contract = read_contract_details(root)
     selection = select_runnable_task(rows)
     if selection.outcome == QUEUE_INVALID:
         raise CodexiconError(selection.reason)
-    completion_issues: list[str] = []
-    if selection.outcome == QUEUE_COMPLETE:
-        completion_issues, _, _ = _completion_evidence_issues(root, rows, contract)
-        if completion_issues:
+    payload: dict[str, Any] = {}
+    if selection.outcome == QUEUE_COMPLETE or audit_evidence:
+        audit: list[dict[str, Any]] = []
+        completion_issues, covered, checks = _completion_evidence_issues(
+            root, rows, contract, task_audit=audit if audit_evidence else None,
+        )
+        if audit_evidence:
+            payload["evidence_audit"] = {
+                "tasks": audit,
+                "uncovered_acceptance_ids": sorted(contract.acceptance - covered),
+                "missing_final_checks": sorted(set(CANONICAL_CHECKS) - checks),
+            }
+        if selection.outcome == QUEUE_COMPLETE and completion_issues:
             selection = QueueSelection(
                 QUEUE_BLOCKED,
                 reason="completion evidence is incomplete or stale",
                 blockers={"completion": completion_issues},
             )
-    if json_output:
-        print(json.dumps(_queue_payload(selection), sort_keys=True))
+    if json_output or audit_evidence:
+        print(json.dumps({**_queue_payload(selection), **payload}, sort_keys=True))
     elif selection.task:
         row = selection.task
         print(
@@ -3540,6 +3587,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     next_parser.add_argument("--root", type=Path, default=ROOT)
     next_parser.add_argument("--json", action="store_true", dest="json_output")
+    next_parser.add_argument("--audit-evidence", action="store_true", help="include a read-only evidence audit in JSON")
 
     for state in ("start", "done", "blocked"):
         task_parser = subparsers.add_parser(
@@ -3569,7 +3617,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "inspect":
-            return run_install(args.source, args.target, apply=False, update=False)
+            return run_install(args.source, args.target, apply=False, update=False, summarize=True)
         if args.command == "adopt":
             return run_install(args.source, args.target, apply=args.apply, update=False)
         if args.command == "update":
@@ -3607,7 +3655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "spec-check":
             return contract_check(args.root)
         if args.command == "tasks-next":
-            return tasks_next(args.root, json_output=args.json_output)
+            return tasks_next(args.root, json_output=args.json_output, audit_evidence=args.audit_evidence)
         if args.command == "tasks-start":
             return tasks_set_state(args.root, args.task_id, "ACTIVE")
         if args.command == "tasks-done":
@@ -3622,7 +3670,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return migrate_task_register(args.root)
         parser.error(f"unsupported command: {args.command}")
     except CodexiconError as exc:
-        if getattr(args, "command", None) == "tasks-next" and getattr(args, "json_output", False):
+        if args.command == "tasks-next" and (args.json_output or args.audit_evidence):
             print(json.dumps({"outcome": QUEUE_INVALID, "task": None, "reason": str(exc), "blockers": {}}, sort_keys=True))
         print(f"[codexicon] {exc}", file=sys.stderr)
         return 2

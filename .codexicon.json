@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "2.11.0",
+  "version": "2.12.0",
   "files": [
     {
       "path": ".codexicon.json",
@@ -132,6 +132,10 @@
     {
       "path": "AGENTS.md",
       "policy": "project"
+    },
+    {
+      "path": "scripts/starter_check.py",
+      "policy": "managed"
     },
     {
       "path": "scripts/lint.sh",

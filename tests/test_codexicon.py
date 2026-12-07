@@ -613,6 +613,50 @@ class CodexiconManagerTests(unittest.TestCase):
             self.assertEqual(CODEXICON.tasks_next(root), 3)
         self.assertIn("[BLOCKED]", output.getvalue())
 
+    def test_evidence_audit_exposes_stale_receipts_without_changing_queue(self) -> None:
+        root = self.temp_dir / "project"
+        root.mkdir()
+        self.write_contract(root)
+        source = root / "app.py"
+        source.write_text("value = 1\n", encoding="utf-8")
+        self.write_extended_tasks(
+            root,
+            "| T-001 | ACTIVE | R-001 | I-001 | app.py | `python -m unittest tests.test_codexicon` | None | None | None |\n"
+            "| T-002 | TODO | R-001 | I-001 | other.py | test | None | None | None |\n",
+        )
+        CODEXICON.tasks_set_state(root, "T-001", "DONE", evidence=self.task_evidence(root))
+        source.write_text("value = 2\n", encoding="utf-8")
+        original = (root / "TASKS.md").read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with mock.patch.object(CODEXICON.subprocess, "run") as run:
+                self.assertEqual(CODEXICON.tasks_next(root, audit_evidence=True), 0)
+                run.assert_not_called()
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["outcome"], "READY")
+        self.assertEqual(payload["task"]["id"], "T-002")
+        audit = payload["evidence_audit"]
+        self.assertEqual(audit["uncovered_acceptance_ids"], ["A-001"])
+        self.assertEqual(audit["tasks"][0]["task_id"], "T-001")
+        self.assertEqual(audit["tasks"][0]["status"], "stale")
+        self.assertIn("source digest changed", audit["tasks"][0]["reason"])
+        self.assertEqual((root / "TASKS.md").read_bytes(), original)
+        CODEXICON.tasks_set_state(root, "T-002", "BLOCKED", reason="fixture blocker")
+        CODEXICON.tasks_reopen(root, "T-001", reason="source changed", expected="DONE")
+        CODEXICON.tasks_set_state(root, "T-001", "ACTIVE")
+        failed = subprocess.run([sys.executable, "-m", "py_compile", "missing.py"], cwd=root, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(CODEXICON.task_rows(root)[1][0]["state"], "ACTIVE")
+        self.assertEqual(subprocess.run([sys.executable, "-m", "py_compile", "app.py"], cwd=root).returncode, 0)
+        receipt = json.loads(self.task_evidence(root))
+        receipt["checks"].extend(
+            {"identity": name, "command": [f"scripts/{name}.ps1"], "result": "passed"}
+            for name in CODEXICON.CANONICAL_CHECKS
+        )
+        CODEXICON.tasks_set_state(root, "T-001", "DONE", evidence=json.dumps(receipt))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(CODEXICON.tasks_next(root, audit_evidence=True), 3)
+        self.assertEqual(json.loads(output.getvalue())["evidence_audit"]["tasks"][0]["status"], "current")
+
     def test_queue_blocks_dependencies_but_keeps_independent_work_runnable(self) -> None:
         root = self.temp_dir / "project"
         root.mkdir()

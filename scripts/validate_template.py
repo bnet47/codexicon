@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -357,7 +358,7 @@ def context_budget() -> tuple[int, int]:
     return guidance_chars, catalog_chars
 
 
-def validate(*, release: bool = False) -> list[str]:
+def validate(*, release: bool = False, ship_modes: bool = False) -> list[str]:
     errors: list[str] = []
 
     guidance_chars = len(read_template_text(ROOT / "AGENTS.md"))
@@ -748,7 +749,7 @@ def validate(*, release: bool = False) -> list[str]:
                 errors.append(f"{root_doc} retains obsolete harness reference: {stale}")
 
     readme = read_template_text(ROOT / "README.md")
-    for public_requirement in ("# Codexicon", "Use this template", "$production-readiness", "What Codexicon does not do"):
+    for public_requirement in ("# Codexicon", "Create a clean starter", "$production-readiness", "What Codexicon does not do"):
         if public_requirement not in readme:
             errors.append(f"README.md is missing public explanation: {public_requirement}")
 
@@ -819,26 +820,25 @@ def validate(*, release: bool = False) -> list[str]:
     for path in posix_paths:
         if b"\r\n" in read_template_bytes(path):
             errors.append(f"POSIX entry point contains CRLF: {rel(path)}")
-    try:
-        mode_result = subprocess.run(
-            ["git", "ls-files", "--stage", "--", "scripts/*.sh", ".githooks/*"],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        mode_result = None
-    if mode_result is not None and mode_result.returncode == 0:
-        modes = {
-            line.split(maxsplit=3)[3]: line.split(maxsplit=1)[0]
-            for line in mode_result.stdout.splitlines()
-            if len(line.split(maxsplit=3)) == 4
-        }
-        for path in posix_paths:
-            relative = rel(path)
-            if modes.get(relative) != "100755":
-                errors.append(f"POSIX entry point is not executable in Git: {relative}")
+        if os.name != "nt" and not os.access(path, os.X_OK):
+            errors.append(f"POSIX entry point is not executable locally: {rel(path)}")
+    if ship_modes:
+        try:
+            index_paths = subprocess.run(
+                ["git", "ls-files", "--stage", "--", "scripts/*.sh", ".githooks/*"],
+                cwd=ROOT, text=True, capture_output=True, check=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            errors.append("unable to read tracked POSIX modes for Ship")
+        else:
+            modes = {
+                fields[3]: fields[0]
+                for line in index_paths.stdout.splitlines()
+                if len(fields := line.split(maxsplit=3)) == 4
+            }
+            for path in posix_paths:
+                if modes.get(rel(path)) != "100755":
+                    errors.append(f"POSIX entry point is not executable in Git: {rel(path)}")
 
     playbook_source = read_template_text(ROOT / "docs/repo-template-playbook.source.html")
     if not playbook_source.lstrip().startswith('<div id="codex-template-playbook">'):
@@ -879,13 +879,14 @@ def validate(*, release: bool = False) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ship-modes", action="store_true", help="verify tracked POSIX entry-point modes")
     parser.add_argument(
         "--release",
         action="store_true",
         help="also reject repository-local briefs, plans, and checkpoints",
     )
     args = parser.parse_args(argv)
-    errors = validate(release=args.release)
+    errors = validate(release=args.release, ship_modes=args.ship_modes)
     if errors:
         print("Template validation failed:", file=sys.stderr)
         for error in errors:

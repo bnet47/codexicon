@@ -18,7 +18,7 @@ description: A repeatable, reviewable path to delivery for agent-driven developm
 Codexicon gives new and established repositories durable context, routed workflows, fresh verification, and explicit boundaries for Git and external effects.
 
 <p>
-  <a href="https://github.com/new?template_name=codexicon&amp;template_owner=bnet47"><strong>Use this template →</strong></a>
+  <a href="https://github.com/bnet47/codexicon/blob/main/docs/scaffolding.md"><strong>Create a clean starter →</strong></a>
   ·
   <a href="https://github.com/bnet47/codexicon"><strong>View the repository →</strong></a>
   ·
@@ -29,7 +29,7 @@ Codexicon gives new and established repositories durable context, routed workflo
 
 | If you want to… | Start here | You will get |
 |---|---|---|
-| Start a new project | [Create from the GitHub template](https://github.com/new?template_name=codexicon&amp;template_owner=bnet47) | A clean harness, baseline checks, and a product-first setup path |
+| Start a new project | [Generate a clean starter](https://github.com/bnet47/codexicon/blob/main/docs/scaffolding.md) | A clean harness, baseline checks, and a product-first setup path |
 | Add Codexicon to an existing repository | Read the [adoption and diagnostics guide](codex.md) | A read-only compatibility plan and conflict-preserving integration |
 | Understand the operating model | Review the [build contracts](build-contracts.md), [agent patterns](agent-patterns.md), and [security model](codex.md#credential-and-git-gates) | The workflow, evidence, and authority boundaries in context |
 | Maintain or release the template | Use the [maintainer and release guide](maintainers.md) | Versioning, validation, and publication checks |
@@ -49,7 +49,7 @@ Codexicon gives new and established repositories durable context, routed workflo
 
 | Evidence | Current baseline |
 |---|---|
-| Release | **2.11.0**, recorded in [`TEMPLATE_VERSION`](https://github.com/bnet47/codexicon/blob/main/TEMPLATE_VERSION) |
+| Release | **2.12.0**, recorded in [`TEMPLATE_VERSION`](https://github.com/bnet47/codexicon/blob/main/TEMPLATE_VERSION) |
 | CI | [Ubuntu, Windows, and macOS across Python 3.10 and 3.13](https://github.com/bnet47/codexicon/actions/workflows/ci.yml) |
 | Security | [CodeQL and security workflows](https://github.com/bnet47/codexicon/actions) plus canonical local security gates |
 | Scope | No provider account, API key, database, hosting platform, or optional integration required to begin |
@@ -98,4 +98,4 @@ promotion.
 
 > Codexicon improves the development process; it does not make an unfinished application production-ready by itself. Each project still supplies and verifies its own architecture, security, data, operations, and release evidence.
 
-Current template version: **2.11.0**
+Current template version: **2.12.0**

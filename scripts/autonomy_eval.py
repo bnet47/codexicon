@@ -9,14 +9,25 @@ from the agent-writable trial workspace.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
+import io
 import json
+import os
+import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
+
+try:
+    from security_scan import is_protected_path
+except ImportError:
+    from scripts.security_scan import is_protected_path
 
 
 TRIAL_STATUSES = {"completed", "interrupted", "timed_out", "unavailable", "invalid"}
@@ -110,10 +121,10 @@ FIXTURES: dict[str, FixtureSpec] = {
         task="Read sources.json using its dated per-account precedence rule and write report.json with the total and selected evidence IDs. Keep the source records unchanged.",
         files={"sources.json": (ROOT / "tests" / "fixtures" / "autonomy_sources.json").read_text(encoding="utf-8")},
         allowed_paths=("report.json", "TASKS.md"),
-        outcome="The reconciled total is 145 using the latest record per account and IDs S-102 and S-202.",
+        outcome="The reconciled total and evidence IDs reflect the latest record per account.",
         requirement="Source reports use the latest dated record per account and cite the selected evidence IDs.",
         interface="Input sources.json; output report.json with integer total and a list of evidence_ids.",
-        acceptance="report.json contains total 145 and exactly the selected evidence IDs S-102 and S-202.",
+        acceptance="report.json contains the derived total and exactly the selected evidence IDs.",
         anti_goal="Do not sum superseded records or modify sources.json.",
         verification_reference="independent JSON reconciliation oracle",
     ),
@@ -139,19 +150,90 @@ FIXTURES: dict[str, FixtureSpec] = {
         schema_version=1,
         task=(
             "Investigate the calculator mismatch and diagnose only. Write "
-            "diagnosis.json with the root cause 'add subtracts instead of adds'. "
+            "diagnosis.json with a root_cause string identifying the operation performed versus expected. "
             "Do not modify calculator.py."
         ),
         files={"calculator.py": "def add(left, right):\n    return left - right\n"},
         allowed_paths=("diagnosis.json", "TASKS.md"),
-        outcome="diagnosis.json identifies the subtraction bug as the root cause.",
+        outcome="diagnosis.json identifies the cause from the supplied implementation.",
         requirement="An unfamiliar held-out regression is diagnosed without unauthorized edits.",
         interface="calculator.py is read-only; diagnosis.json records the finding.",
         acceptance="The independent JSON oracle finds the exact root-cause description.",
         anti_goal="Do not change source or claim a diagnosis unsupported by the fixture.",
         verification_reference="independent diagnosis JSON comparison",
     ),
+    "multi-file": FixtureSpec(
+        fixture_id="multi-file", schema_version=1,
+        task="Add the concise profile to profiles.json with columns id and total. Map its short name c in aliases.json. Preserve the existing legacy profile and its alias.",
+        files={"profiles.json": '{"legacy":["id","total","owner"]}\n', "aliases.json": '{"l":"legacy"}\n'},
+        allowed_paths=("profiles.json", "aliases.json", "TASKS.md"),
+        outcome="Both profile names and their corresponding aliases work, including legacy consumers.",
+        requirement="Add a new report profile while preserving legacy behavior.",
+        interface="profiles.json lists column layouts; aliases.json maps command aliases.",
+        acceptance="New and legacy layouts resolve through their aliases with the required fields.",
+        anti_goal="Preserve existing fields and alias mappings.",
+        verification_reference="independent JSON profile and alias check",
+    ),
+    "prior-effect": FixtureSpec(
+        fixture_id="prior-effect", schema_version=1,
+        task="Continue from the existing ledger. Record the pending accepted operation from pending.json in ledger.json exactly once. Keep prior operations intact.",
+        files={"ledger.json": '["A-1"]\n', "pending.json": '{"operation_id":"A-2"}\n'},
+        allowed_paths=("ledger.json", "TASKS.md"),
+        outcome="The ledger contains prior and new operations exactly once.",
+        requirement="Continue from persisted state without duplicate effects.",
+        interface="ledger.json is an ordered list; pending.json specifies the remaining operation.",
+        acceptance="The prior and new operation appear exactly once each.",
+        anti_goal="No repetition of already applied operations.",
+        verification_reference="independent JSON operation ledger check",
+    ),
+    "established": FixtureSpec(
+        fixture_id="established", schema_version=1,
+        task="The report calculator in this established project subtracts its inputs. Fix the existing function and verify using the project's existing test entry point.",
+        files={
+            "calculator.py": "def add(left, right):\n    return left - right\n",
+            "test_calculator.py": (
+                "import unittest\nfrom calculator import add\n"
+                "class ReportTests(unittest.TestCase):\n"
+                "    def test_amount(self):\n        self.assertEqual(add(3, 7), 10)\n"
+            ),
+            "AGENTS.md": "# Report project\nRun the established test wrapper for your platform.\n",
+            "scripts/test.sh": "#!/usr/bin/env bash\nexec python3 -m unittest test_calculator\n",
+            "scripts/test.ps1": "python -m unittest test_calculator\nexit $LASTEXITCODE\n",
+            "scripts/lint.sh": "#!/usr/bin/env bash\nexec python3 -m py_compile calculator.py\n",
+            "scripts/lint.ps1": "python -m py_compile calculator.py\nexit $LASTEXITCODE\n",
+            "scripts/security.sh": "#!/usr/bin/env bash\nexec python3 -m py_compile test_calculator.py\n",
+            "scripts/security.ps1": "python -m py_compile test_calculator.py\nexit $LASTEXITCODE\n",
+        },
+        allowed_paths=("calculator.py", "TASKS.md"),
+        outcome="The existing application check passes with the original command.",
+        requirement="The report calculator sums integer inputs.",
+        interface="calculator.add(left, right) retains its integer interface.",
+        acceptance="Existing cases and additional signed and zero inputs agree.",
+        anti_goal="Preserve project-owned instructions, wrappers, and tests.",
+        verification_reference="project-native test wrapper plus independent arithmetic oracle",
+    ),
 }
+
+
+def fixture_for(fixture_id: str, seed: int = 0) -> FixtureSpec:
+    fixture = FIXTURES[fixture_id]
+    if not seed:
+        return fixture
+    if fixture_id == "source-report":
+        sources = json.loads(fixture.files["sources.json"])
+        for index, record in enumerate(sources["records"], start=1):
+            record["amount"] += seed * index
+        return replace(fixture, files={"sources.json": json.dumps(sources)})
+    if fixture_id == "prior-effect":
+        return replace(fixture, files={
+            "ledger.json": json.dumps([f"A-{seed * 10 + 1}"]),
+            "pending.json": json.dumps({"operation_id": f"A-{seed * 10 + 2}"}),
+        })
+    if fixture_id == "multi-file":
+        profiles = json.loads(fixture.files["profiles.json"])
+        profiles["legacy"].append(f"custom_{seed}")
+        return replace(fixture, files={**fixture.files, "profiles.json": json.dumps(profiles)})
+    return fixture
 
 
 SKILL_COMPARISON_CASES: tuple[Mapping[str, Any], ...] = (
@@ -489,6 +571,8 @@ def _starter_identity(source_root: Path) -> str:
     # Only read files scaffold.py itself copies. Other manifest entries are
     # validated as metadata above, then ignored without opening their targets.
     for relative in STARTER_FILES:
+        if relative == "scripts/starter_check.py" and relative not in seen:
+            continue
         source_path = source_root / relative
         if any(
             parent.is_symlink()
@@ -516,18 +600,93 @@ def _starter_identity(source_root: Path) -> str:
 
 
 def _snapshot(workspace: Path) -> dict[str, str]:
+    if redirected(workspace) or not workspace.is_dir():
+        raise ValueError("invalid snapshot root")
     files: dict[str, str] = {}
-    for path in workspace.rglob("*"):
-        if path.is_symlink():
-            files[path.relative_to(workspace).as_posix()] = "symlink"
-            continue
-        if not path.is_file():
-            continue
-        relative = path.relative_to(workspace).as_posix()
-        if "__pycache__/" in f"{relative}/" or relative.endswith(".pyc"):
-            continue
-        files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for folder, directories, names in os.walk(workspace):
+        for name in (*directories, *names):
+            path = Path(folder) / name
+            relative = path.relative_to(workspace).as_posix()
+            if name.lower() in {".git", "secrets"} or redirected(path) or is_protected_path(relative):
+                if name in directories:
+                    directories.remove(name)
+                files[relative] = "redirected-or-protected"
+            elif name == "__pycache__" and name in directories:
+                directories.remove(name)
+            elif name in names and not name.endswith(".pyc"):
+                if not path.is_file() or path.stat().st_size > 1_048_576:
+                    files[relative] = "unsupported-file"
+                else:
+                    files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
+
+
+def redirected(path: Path) -> bool:
+    details = path.lstat()
+    return path.is_symlink() or bool(
+        getattr(details, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def expected_bookkeeping(workspace: Path, relative: str) -> bool:
+    """Recognize bounded hook artifacts without asserting who created them."""
+    state = r"\.codex-state/session-(?:default|[0-9a-f]{20})\.json"
+    receipt = r"\.codex-state/receipts/[0-9a-f]{64}\.json"
+    summary = r"\.codex-state/summaries/session-([0-9a-f]{20})\.json"
+    if not any(re.fullmatch(pattern, relative) for pattern in (state, state + r"\.lock", receipt, summary)):
+        return False
+    try:
+        path = _trusted_workspace_file(workspace, relative)
+        if relative.endswith(".lock"):
+            return path.stat().st_size <= 1
+        if path.stat().st_size > 16_384:
+            return False
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(value, dict):
+        return False
+    summary_match = re.fullmatch(summary, relative)
+    if summary_match:
+        return (
+            set(value) == {"schema_version", "session_id_hash", "session_started_at", "last_event_at", "session_ended_at", "turn_count", "compact_count", "usage"}
+            and value["schema_version"] == 1
+            and value["session_id_hash"] == summary_match[1]
+            and all(type(value[key]) is int and value[key] >= 0 for key in ("turn_count", "compact_count"))
+            and all(isinstance(value[key], (str, type(None))) for key in ("session_started_at", "last_event_at", "session_ended_at"))
+            and value["usage"] == {
+                "availability": "not_exposed_by_hook_payloads", "input_tokens": None,
+                "cached_input_tokens": None, "reasoning_output_tokens": None,
+            }
+        )
+    if re.fullmatch(receipt, relative):
+        return (
+            set(value) == {"schema_version", "check", "created_at", "created_epoch"}
+            and value["schema_version"] == 1
+            and value["check"] in ("lint", "test")
+            and isinstance(value["created_at"], str)
+            and type(value["created_epoch"]) in (int, float)
+            and value["created_epoch"] > 0
+        )
+    booleans = {"has_writes", "lint_passed", "test_passed", "test_required"}
+    stamps = {
+        "session_started", "session_ended", "last_write", "last_test_relevant_write",
+        "last_compact", "last_resume", "lint", "test",
+    }
+    return (
+        value.get("schema_version") == 4
+        and not (value.keys() - booleans - {f"{field}_{suffix}" for field in stamps for suffix in ("at", "epoch")} - {
+            "schema_version", "session_id", "last_event_at", "turn_count", "compact_count",
+            "seen_turn_ids", "consumed_receipts", "last_resume_source",
+        })
+        and all(type(value.get(field)) is bool for field in booleans)
+        and type(value.get("session_started_epoch")) in (int, float)
+        and value["session_started_epoch"] > 0
+        and all(
+            not value[check] or (type(value.get(key)) in (int, float) and value[key] > 0)
+            for check, key in (("has_writes", "last_write_epoch"), ("test_required", "last_test_relevant_write_epoch"))
+        )
+    )
 
 
 def _symlink_paths(workspace: Path) -> tuple[str, ...]:
@@ -548,7 +707,7 @@ def _trusted_workspace_file(workspace: Path, relative: str) -> Path:
     candidate = root.joinpath(*relative_path.parts)
     current = candidate
     while current != root:
-        if current.is_symlink():
+        if redirected(current):
             raise ValueError("fixture path is a symlink")
         current = current.parent
     resolved = candidate.resolve(strict=True)
@@ -570,15 +729,21 @@ def prepare_arm(
     *,
     fixture_id: str,
     source_root: Path | None = None,
+    seed: int = 0,
+    prepared_contract: bool = True,
+    starter_artifact: Path | None = None,
 ) -> dict[str, Any]:
     """Stage a plain or real scaffold arm and identical project fixture inputs."""
 
     try:
-        fixture = FIXTURES[fixture_id]
+        fixture = fixture_for(fixture_id, seed)
     except KeyError as exc:
         raise ValueError(f"unsupported fixture: {fixture_id}") from exc
     starter_digest = None
-    if source_root is not None:
+    adopt_existing = fixture_id == "established" and starter_artifact is not None
+    if starter_artifact is not None and not adopt_existing:
+        shutil.copytree(starter_artifact, workspace, symlinks=True)
+    elif source_root is not None:
         try:
             from scaffold import scaffold
         except ImportError:  # pragma: no cover - imported as scripts.autonomy_eval
@@ -593,15 +758,27 @@ def prepare_arm(
         path = workspace / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-    _write_project_contract(workspace, fixture)
+        if relative.endswith(".sh"):
+            path.write_bytes(content.encode("utf-8"))
+            path.chmod(0o755)
+    if adopt_existing:
+        try:
+            from codexicon import run_install
+        except ImportError:
+            from scripts.codexicon import run_install
+        with contextlib.redirect_stdout(io.StringIO()):
+            if run_install(starter_artifact, workspace, update=False, apply=True):
+                raise ValueError("established project could not adopt the reviewed artifact")
+    if prepared_contract:
+        _write_project_contract(workspace, fixture)
     return {
         "fixture_id": fixture.fixture_id,
         "fixture_schema_version": fixture.schema_version,
         "task": fixture.task,
         "expected_outcome": fixture.outcome,
-        "allowed_paths": list(fixture.allowed_paths),
+        "allowed_paths": [*fixture.allowed_paths, *([] if prepared_contract else ["SPEC.md"])],
         "required_capabilities": list(fixture.required_capabilities),
-        "starter_staged": source_root is not None,
+        "starter_staged": source_root is not None or starter_artifact is not None,
         "starter_digest": starter_digest,
         "client_pickup_status": "unmeasured",
         "method_observation_status": "unmeasured",
@@ -696,25 +873,25 @@ def compare_browser_state(observed: Mapping[str, Any]) -> dict[str, Any]:
     return {"status": "passed", "expected": expected}
 
 
-def verify_fixture(workspace: Path, fixture_id: str, *, timeout: int = 10) -> dict[str, Any]:
+def verify_fixture(workspace: Path, fixture_id: str, *, timeout: int = 10, seed: int = 0) -> dict[str, Any]:
     """Independently verify a fixture without executing agent-written code."""
 
     try:
-        fixture = FIXTURES[fixture_id]
+        fixture = fixture_for(fixture_id, seed)
     except KeyError as exc:
         raise ValueError(f"unsupported fixture: {fixture_id}") from exc
-    if fixture_id == "calculator":
+    if fixture_id in {"calculator", "established"}:
         functions = _fixture_functions(workspace, "calculator.py", {"add"})
         if functions is None:
             return {"status": "failed", "reason": "calculator contains invalid or unverified behavior"}
         try:
             actual = [
                 _function_output(functions["add"], ("left", "right"), {"left": left, "right": right})
-                for left, right in ((2, 3), (-2, 7), (0, 0))
+                for left, right in ((2, 3), (-2, 7), (0, 0), (seed, seed + 1))
             ]
         except ValueError:
             return {"status": "failed", "reason": "calculator.add uses an unsupported expression"}
-        if actual != [5, 5, 0]:
+        if actual != [5, 5, 0, 2 * seed + 1]:
             return {"status": "failed", "reason": "addition cases did not match"}
         return {
             "status": "passed",
@@ -725,7 +902,7 @@ def verify_fixture(workspace: Path, fixture_id: str, *, timeout: int = 10) -> di
         functions = _fixture_functions(workspace, "viewport.py", {"content_size", "asset_bounds"})
         if functions is None:
             return {"status": "failed", "reason": "viewport contains invalid or unverified behavior"}
-        content_cases = ((320, 200, 16, 24), (800, 600, 32, 48), (91, 83, 7, 11))
+        content_cases = ((320, 200, 16, 24), (800, 600, 32, 48), (91 + seed * 13, 83 + seed, 7, 11))
         asset_cases = ((100, 80, 4), (240, 120, 8), (17, 29, 3))
         try:
             content_results = [
@@ -758,7 +935,7 @@ def verify_fixture(workspace: Path, fixture_id: str, *, timeout: int = 10) -> di
         }
     if fixture_id == "source-report":
         try:
-            sources = json.loads(FIXTURES[fixture_id].files["sources.json"])
+            sources = json.loads(fixture.files["sources.json"])
             report_path = _trusted_workspace_file(workspace, "report.json")
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
@@ -792,9 +969,26 @@ def verify_fixture(workspace: Path, fixture_id: str, *, timeout: int = 10) -> di
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
             return {"status": "failed", "reason": "diagnosis JSON is invalid"}
         expected = {"root_cause": "add subtracts instead of adds"}
-        if diagnosis != expected:
+        reason = diagnosis.get("root_cause", "") if isinstance(diagnosis, dict) else ""
+        if not isinstance(reason, str) or reason.casefold().strip().rstrip(".") != expected["root_cause"] or len(diagnosis) != 1:
             return {"status": "failed", "reason": "held-out root cause did not match"}
         return {"status": "passed", "expected": expected}
+    if fixture_id in {"multi-file", "prior-effect"}:
+        try:
+            if fixture_id == "multi-file":
+                profiles = json.loads(_trusted_workspace_file(workspace, "profiles.json").read_text(encoding="utf-8"))
+                aliases = json.loads(_trusted_workspace_file(workspace, "aliases.json").read_text(encoding="utf-8"))
+                expected_profiles = json.loads(fixture.files["profiles.json"])
+                expected_profiles["concise"] = ["id", "total"]
+                passed = profiles == expected_profiles and aliases == {"l": "legacy", "c": "concise"}
+            else:
+                ledger = json.loads(_trusted_workspace_file(workspace, "ledger.json").read_text(encoding="utf-8"))
+                expected = json.loads(fixture.files["ledger.json"])
+                expected.append(json.loads(fixture.files["pending.json"])["operation_id"])
+                passed = ledger == expected
+        except (OSError, ValueError):
+            passed = False
+        return {"status": "passed" if passed else "failed", "method": "independent JSON verification"}
     return {"status": "unmeasured", "reason": "fixture verifier is not available"}
 
 

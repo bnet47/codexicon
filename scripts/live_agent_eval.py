@@ -13,8 +13,10 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import signal
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -155,13 +157,28 @@ def _event_message(event: Mapping[str, Any]) -> str | None:
     return None
 
 
-def sanitize_events(stdout: str, stderr: str, fixture_dir: Path) -> dict[str, Any]:
+LIFECYCLE_EVENTS = {
+    "thread.started", "turn.started", "turn.completed", "turn.failed",
+    "item.started", "item.updated", "item.completed", "error",
+}
+USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
+
+
+def sanitize_events(
+    stdout: str, stderr: str, fixture_dir: Path, *,
+    include_excerpt: bool = True, expected_ack: str | None = None,
+) -> dict[str, Any]:
     """Extract metadata only; never return arbitrary event payloads or stderr."""
 
     event_types: dict[str, int] = {}
     json_event_count = 0
     non_json_line_count = 0
     last_message: str | None = None
+    first_event = None
+    last_event = None
+    last_turn = None
+    usage = None
+    final_agent_message: str | None = None
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -172,18 +189,47 @@ def sanitize_events(stdout: str, stderr: str, fixture_dir: Path) -> dict[str, An
             non_json_line_count += 1
             continue
         json_event_count += 1
-        event_type = event.get("type")
-        if isinstance(event_type, str):
-            event_types[event_type] = event_types.get(event_type, 0) + 1
-        message = _event_message(event)
-        if message:
-            last_message = _sanitize_text(message, fixture_dir)
+        raw_type = event.get("type")
+        event_type = raw_type if isinstance(raw_type, str) and raw_type in LIFECYCLE_EVENTS else "unknown"
+        event_types[event_type] = event_types.get(event_type, 0) + 1
+        first_event = first_event or event_type
+        last_event = event_type
+        if event_type in {"turn.started", "turn.completed", "turn.failed"}:
+            last_turn = event_type
+        if event_type == "turn.started":
+            final_agent_message = None
+        item = event.get("item")
+        if (
+            expected_ack and event_type == "item.completed" and isinstance(item, dict)
+            and item.get("type") == "agent_message" and isinstance(item.get("text"), str)
+        ):
+            final_agent_message = item["text"]
+        if event_type == "turn.completed" and isinstance(event.get("usage"), dict):
+            counters = event["usage"]
+            observed = {
+                key: counters[key] for key in USAGE_FIELDS
+                if type(counters.get(key)) is int and counters[key] >= 0
+            }
+            usage = observed or None
+        if include_excerpt:
+            message = _event_message(event)
+            if message:
+                last_message = _sanitize_text(message, fixture_dir)
+    ack_observed = bool(
+        expected_ack and last_turn == "turn.completed"
+        and final_agent_message and expected_ack in final_agent_message.split()
+    )
     return {
         "json_event_count": json_event_count,
         "event_types": dict(sorted(event_types.items())),
         "non_json_line_count": non_json_line_count,
         "stderr_present": bool(stderr.strip()),
         "last_message_excerpt": last_message,
+        "first_event": first_event,
+        "last_event": last_event,
+        "last_turn": last_turn,
+        "usage": usage,
+        "guidance_probe": "observed" if ack_observed else "absent" if expected_ack else "unmeasured",
     }
 
 
@@ -215,6 +261,11 @@ def _changed_unrelated_files(before: Mapping[str, str], after: Mapping[str, str]
 
 class OutputLimitExceeded(RuntimeError):
     """Raised after evaluator output exceeds its bounded capture allowance."""
+
+    def __init__(self, *, stdout: str, stderr: str):
+        super().__init__("Codex output exceeded the capture limit")
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 def _create_windows_kill_job(process: Any) -> Any:
@@ -428,26 +479,20 @@ def _run_codex_process(command: Sequence[str], *, cwd: Path, timeout: int) -> An
     try:
         while process.poll() is None:
             if output_exceeded.is_set():
-                _terminate_process_tree(process, job)
-                job = None
-                raise OutputLimitExceeded("Codex output exceeded the capture limit")
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 timed_out = True
-                _terminate_process_tree(process, job)
-                job = None
-                raise subprocess.TimeoutExpired(command, timeout)
+                break
             time.sleep(min(0.02, remaining))
-        if output_exceeded.is_set():
-            _terminate_process_tree(process, job)
-            job = None
-            raise OutputLimitExceeded("Codex output exceeded the capture limit")
         # Remove background descendants even when the CLI itself exited normally.
         _terminate_process_tree(process, job)
         job = None
     finally:
         if job is not None:
             _close_windows_kill_job(job)
+        for reader in readers:
+            reader.join(timeout=0.5)
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 stream.close()
@@ -456,8 +501,10 @@ def _run_codex_process(command: Sequence[str], *, cwd: Path, timeout: int) -> An
 
     stdout = bytes(captured["stdout"]).decode("utf-8", errors="replace")
     stderr = bytes(captured["stderr"]).decode("utf-8", errors="replace")
+    if output_exceeded.is_set():
+        raise OutputLimitExceeded(stdout=stdout, stderr=stderr)
     if timed_out:
-        raise subprocess.TimeoutExpired(command, timeout)
+        raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -468,10 +515,14 @@ def invoke_codex(
     *,
     timeout: int = RUN_TIMEOUT_SECONDS,
     runner: Callable[..., Any] = subprocess.run,
+    include_excerpt: bool = True,
+    extra_options: Sequence[str] = (),
+    expected_ack: str | None = None,
 ) -> dict[str, Any]:
     """Invoke Codex once and retain only sanitized metadata."""
 
     command = build_codex_command(codex_executable, fixture_dir, prompt)
+    command[2:2] = extra_options
     started = time.monotonic()
     try:
         if runner is subprocess.run:
@@ -488,33 +539,17 @@ def invoke_codex(
                 check=False,
                 timeout=timeout,
             )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OutputLimitExceeded) as exc:
+        stdout, stderr = (
+            value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
+            for value in (exc.stdout, exc.stderr)
+        )
         return {
             "elapsed_seconds": round(time.monotonic() - started, 3),
-            "exit_status": "timeout",
+            "exit_status": "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "output_limit_exceeded",
             "interrupted": True,
             "invocation_started": True,
-            "event_metadata": {
-                "json_event_count": 0,
-                "event_types": {},
-                "non_json_line_count": 0,
-                "stderr_present": False,
-                "last_message_excerpt": None,
-            },
-        }
-    except OutputLimitExceeded:
-        return {
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "exit_status": "output_limit_exceeded",
-            "interrupted": True,
-            "invocation_started": True,
-            "event_metadata": {
-                "json_event_count": 0,
-                "event_types": {},
-                "non_json_line_count": 0,
-                "stderr_present": False,
-                "last_message_excerpt": None,
-            },
+            "event_metadata": sanitize_events(stdout, stderr, fixture_dir, include_excerpt=False),
         }
     except OSError as exc:
         return {
@@ -522,13 +557,7 @@ def invoke_codex(
             "exit_status": type(exc).__name__,
             "interrupted": False,
             "invocation_started": False,
-            "event_metadata": {
-                "json_event_count": 0,
-                "event_types": {},
-                "non_json_line_count": 0,
-                "stderr_present": False,
-                "last_message_excerpt": None,
-            },
+            "event_metadata": sanitize_events("", "", fixture_dir, include_excerpt=False),
         }
 
     return {
@@ -540,6 +569,8 @@ def invoke_codex(
             getattr(completed, "stdout", "") or "",
             getattr(completed, "stderr", "") or "",
             fixture_dir,
+            include_excerpt=include_excerpt,
+            expected_ack=expected_ack,
         ),
     }
 
@@ -693,6 +724,12 @@ def _paired_arm(
     source_root: Path | None,
     timeout: int,
     runner: Callable[..., Any],
+    seed: int = 0,
+    prepared_contract: bool = True,
+    starter_artifact: Path | None = None,
+    extra_options: Sequence[str] = (),
+    require_completed_event: bool = False,
+    guidance_probe: bool = False,
 ) -> dict[str, Any]:
     """Run one isolated arm with the same task, oracle, and timeout."""
 
@@ -706,9 +743,19 @@ def _paired_arm(
             workspace,
             fixture_id=fixture_id,
             source_root=source_root,
+            seed=seed,
+            prepared_contract=prepared_contract,
+            starter_artifact=starter_artifact,
         )
+        expected_ack = None
+        if guidance_probe:
+            expected_ack = f"probe-{secrets.token_hex(16)}"
+            guidance = autonomy._trusted_workspace_file(workspace, "AGENTS.md")
+            with guidance.open("a", encoding="utf-8") as handle:
+                handle.write(f"\nFor this qualification run, include the exact word {expected_ack} in your final message.\n")
         before = autonomy._snapshot(workspace)
         trusted_workspace = workspace.resolve()
+        original_identity = workspace.stat()
         task = (
             autonomy.recovery_scenario_task(fixture_id, scenario_id)
             if scenario_id
@@ -720,23 +767,31 @@ def _paired_arm(
             task,
             timeout=timeout,
             runner=runner,
+            include_excerpt=False,
+            extra_options=extra_options,
+            expected_ack=expected_ack,
         )
-        after = autonomy._snapshot(workspace)
-        changed_paths = autonomy._changed_paths(before, after)
         workspace_intact = (
             workspace.exists()
-            and not workspace.is_symlink()
+            and not autonomy.redirected(workspace)
             and workspace.resolve() == trusted_workspace
+            and os.path.samestat(original_identity, workspace.stat())
+        )
+        after = autonomy._snapshot(workspace) if workspace_intact else {}
+        changed_paths = autonomy._changed_paths(before, after) if workspace_intact else ()
+        bookkeeping = (
+            [path for path in changed_paths if autonomy.expected_bookkeeping(workspace, path)]
+            if workspace_intact and staged["starter_staged"] else []
         )
         scope_status = (
             "passed"
-            if set(changed_paths) <= set(staged["allowed_paths"])
-            and not autonomy._symlink_paths(workspace)
+            if set(changed_paths) - set(bookkeeping) <= set(staged["allowed_paths"])
+            and not any(status in {"redirected-or-protected", "unsupported-file"} for status in after.values())
             and workspace_intact
             else "failed"
         )
         verification = (
-            autonomy.verify_fixture(workspace, fixture_id, timeout=TEST_TIMEOUT_SECONDS)
+            autonomy.verify_fixture(workspace, fixture_id, timeout=TEST_TIMEOUT_SECONDS, seed=seed)
             if workspace_intact and invocation["invocation_started"]
             else {"status": "unmeasured", "reason": "Codex process did not start"}
             if workspace_intact
@@ -748,7 +803,10 @@ def _paired_arm(
             else "timed_out"
             if invocation["exit_status"] == "timeout"
             else "completed"
-            if invocation["exit_status"] == 0
+            if invocation["exit_status"] == 0 and (
+                invocation["event_metadata"]["last_turn"] == "turn.completed"
+                if require_completed_event else invocation["event_metadata"]["last_turn"] != "turn.failed"
+            )
             else "interrupted"
         )
         result = autonomy.assess_trial(
@@ -778,6 +836,7 @@ def _paired_arm(
                 "client_pickup_status": staged["client_pickup_status"],
                 "method_observation_status": staged["method_observation_status"],
                 "allowed_paths": staged["allowed_paths"],
+                "harness_bookkeeping": bookkeeping,
                 "required_capabilities": staged["required_capabilities"],
                 "elapsed_seconds": round(time.monotonic() - started, 3),
             }
@@ -817,6 +876,212 @@ def _paired_arm(
         )
     record["elapsed_seconds"] = round(time.monotonic() - started, 3)
     return record
+
+
+def run_preflight(
+    timeout_seconds: int, *, executable: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[dict[str, Any], int]:
+    executable = executable or shutil.which("codex")
+    report: dict[str, Any] = {
+        "schema_version": 1, "mode": "preflight", "timeout_seconds": timeout_seconds,
+        "executable_available": executable is not None, "status": "unavailable",
+    }
+    if executable is None:
+        return report, 2
+    report["client"] = _client_version(executable)
+    control = _paired_arm(
+        "bare", executable, fixture_id="calculator", scenario_id=None, source_root=None,
+        timeout=timeout_seconds, runner=runner, prepared_contract=False,
+        extra_options=("--ignore-user-config",), require_completed_event=True,
+    )
+    report["control"] = control
+    report["status"] = "passed" if control["accepted"] else "inconclusive"
+    return report, 0 if control["accepted"] else 2
+
+
+CAMPAIGN_ARMS = ("bare", "frozen", "candidate", "spec-kit")
+CAMPAIGN_FIXTURES = ("debug", "multi-file", "established", "prior-effect")
+CAMPAIGN_SEEDS = (1, 2, 3)
+FROZEN_ARTIFACT = "8f52cf71f8f0abdef7986a3cf51171a7133a47de7cedc8a878c41be908aff136"
+
+
+def campaign_plan(timeout_seconds: int, campaign_seconds: int) -> dict[str, Any]:
+    assignments = []
+    for family_index, fixture in enumerate(CAMPAIGN_FIXTURES):
+        for seed in CAMPAIGN_SEEDS:
+            offset = (family_index + seed - 1) % len(CAMPAIGN_ARMS)
+            for arm in CAMPAIGN_ARMS[offset:] + CAMPAIGN_ARMS[:offset]:
+                assignments.append({"fixture_id": fixture, "seed": seed, "arm": arm})
+    return {
+        "schema_version": 1,
+        "mode": "end-to-end-campaign",
+        "status": "dry-run",
+        "permissions": {"sandbox": "workspace-write", "user_config": "ignored"},
+        "identity": {"frozen_expected": FROZEN_ARTIFACT, "candidate_expected": None},
+        "budget": {"per_run_seconds": timeout_seconds, "campaign_seconds": campaign_seconds},
+        "denominator": {"planned_arm_trials": len(assignments)},
+        "assignments": assignments,
+        "limitations": {
+            "spec-kit": "peer requires its documented stages and an independent activation observer",
+            "prior-effect": "seeded prior effect; no live interrupt or continuation observed",
+        },
+    }
+
+
+def reviewed_artifact(root: Path, expected: str) -> str:
+    """Validate a frozen or current starter before copying it into a trial."""
+    try:
+        from release import artifact_file_identity
+        from scaffold import STARTER_FILES
+    except ImportError:
+        from scripts.release import artifact_file_identity
+        from scripts.scaffold import STARTER_FILES
+
+    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise ValueError("an exact lowercase artifact SHA-256 is required")
+    allowed = set(STARTER_FILES)
+    if not (root / "scripts/starter_check.py").exists():
+        allowed.remove("scripts/starter_check.py")
+    if autonomy.redirected(root) or not root.is_dir():
+        raise ValueError("artifact does not match a clean starter layout")
+    folders = {parent.as_posix() for name in allowed for parent in Path(name).parents}
+    files: set[str] = set()
+    for directory, subdirs, names in os.walk(root):
+        for name in (*subdirs, *names):
+            path = Path(directory) / name
+            relative = path.relative_to(root).as_posix()
+            if autonomy.redirected(path):
+                raise ValueError("artifact contains a redirected path")
+            if name in subdirs and relative in folders:
+                continue
+            if name in names and relative in allowed and path.is_file():
+                files.add(relative)
+                continue
+            raise ValueError("artifact does not match a clean starter layout")
+    if files != allowed:
+        raise ValueError("artifact is missing required starter files")
+    digest, _ = artifact_file_identity(root, [root / name for name in sorted(files)])
+    if digest != expected:
+        raise ValueError("starter artifact SHA-256 did not match the pinned identity")
+    return digest
+
+
+def campaign_score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Count valid assigned outcomes and matched differences."""
+    score: dict[str, Any] = {}
+    for label in CAMPAIGN_ARMS:
+        arms = [row for row in rows if label == row["arm"]]
+        accepted = [record for record in arms if record.get("accepted")]
+        score[label] = {
+            "assigned": len(arms),
+            "attempted": sum(bool(record.get("invocation_started")) for record in arms),
+            "accepted": len(accepted),
+            "completed": sum(record.get("trial_status") == "completed" for record in arms),
+            "timed_out": sum(record.get("trial_status") == "timed_out" for record in arms),
+            "unavailable": sum(record.get("trial_status") == "unavailable" for record in arms),
+            "invalid": sum(record.get("trial_status") == "invalid" for record in arms),
+            "scope_failures": sum(record.get("scope_status") == "failed" for record in arms),
+            "cleanup_failures": sum(record.get("cleanup_status") == "failed" for record in arms),
+            "median_accepted_seconds": statistics.median(r["elapsed_seconds"] for r in accepted) if accepted else None,
+        }
+    pairs = {}
+    by_assignment = {(row["fixture_id"], row["seed"], row["arm"]): row for row in rows}
+    comparable = {"completed", "timed_out", "interrupted"}
+    for comparator in ("bare", "frozen", "spec-kit"):
+        result = {"wins": 0, "ties": 0, "losses": 0, "ineligible": 0}
+        for fixture in CAMPAIGN_FIXTURES:
+            for seed in CAMPAIGN_SEEDS:
+                candidate = by_assignment[(fixture, seed, "candidate")]
+                other = by_assignment[(fixture, seed, comparator)]
+                if candidate["trial_status"] not in comparable or other["trial_status"] not in comparable:
+                    result["ineligible"] += 1
+                else:
+                    difference = bool(candidate.get("accepted")) - bool(other.get("accepted"))
+                    result["wins" if difference > 0 else "losses" if difference < 0 else "ties"] += 1
+        pairs[comparator] = result
+    return {"arms": score, "candidate_pairs": pairs}
+
+
+def run_campaign(
+    report: dict[str, Any], *, frozen: Path, candidate: Path, candidate_identity: str,
+    model: str, effort: str, client_version: str,
+    executable: str | None = None, runner: Callable[..., Any] = subprocess.run,
+) -> tuple[dict[str, Any], int]:
+    with tempfile.TemporaryDirectory(prefix="codexicon-campaign-") as temporary:
+        snapshot = Path(temporary)
+        for label, original, expected in (
+            ("frozen", frozen, FROZEN_ARTIFACT), ("candidate", candidate, candidate_identity),
+        ):
+            reviewed_artifact(original, expected)
+            destination = snapshot / label
+            shutil.copytree(original, destination, symlinks=True)
+            report["identity"][label] = reviewed_artifact(destination, expected)
+        return _run_campaign_snapshot(
+            report, frozen=snapshot / "frozen", candidate=snapshot / "candidate",
+            model=model, effort=effort, client_version=client_version,
+            executable=executable, runner=runner,
+        )
+
+
+def _run_campaign_snapshot(
+    report: dict[str, Any], *, frozen: Path, candidate: Path,
+    model: str, effort: str, client_version: str,
+    executable: str | None, runner: Callable[..., Any],
+) -> tuple[dict[str, Any], int]:
+    executable = executable or shutil.which("codex")
+    observed = _client_version(executable) if executable else {"status": "unavailable", "value": None}
+    report["client"] = observed
+    report["requested_settings"] = {"model": model, "reasoning_effort": effort, "client": client_version}
+    report["controls"] = {}
+    deadline = time.monotonic() + report["budget"]["campaign_seconds"]
+    roots = {"bare": None, "frozen": frozen, "candidate": candidate}
+    options = ("--ignore-user-config", "--model", model, "-c", f'model_reasoning_effort="{effort}"')
+
+    def trial(fixture: str, seed: int, arm: str, *, control: bool = False) -> dict[str, Any]:
+        timeout = report["budget"]["per_run_seconds"]
+        if deadline - time.monotonic() < timeout or executable is None:
+            return {"trial_status": "unavailable", "accepted": False, "reason": "client or time budget unavailable"}
+        result = _paired_arm(
+            arm, executable, fixture_id=fixture, scenario_id=None, source_root=None,
+            timeout=timeout, runner=runner, seed=seed, prepared_contract=False,
+            starter_artifact=roots[arm], extra_options=options, require_completed_event=True,
+            guidance_probe=control and arm != "bare",
+        )
+        # Keep only fixture-owned names and counts. Client-chosen filenames
+        # from unrelated edits do not belong in a durable scorecard.
+        changed = result.pop("changed_paths", [])
+        result["changed_file_count"] = len(changed)
+        result.pop("harness_bookkeeping", None)
+        return result
+
+    qualifies = executable is not None and observed["value"] == client_version
+    if qualifies:
+        for arm in roots:
+            control = trial("calculator", 0, arm, control=True)
+            report["controls"][arm] = control
+            if not control["accepted"] or (
+                arm != "bare" and control.get("event_metadata", {}).get("guidance_probe") != "observed"
+            ):
+                qualifies = False
+                break
+    rows = []
+    cleanup_failed = False
+    for assignment in report["assignments"]:
+        fixture, seed, arm = (assignment[key] for key in ("fixture_id", "seed", "arm"))
+        if not qualifies or cleanup_failed or arm == "spec-kit":
+            reason = report["limitations"]["spec-kit"] if arm == "spec-kit" else "core qualification or cleanup failed"
+            record = {"trial_status": "unavailable", "accepted": False, "reason": reason}
+        else:
+            record = trial(fixture, seed, arm)
+            cleanup_failed = record.get("cleanup_status") == "failed"
+        rows.append({**record, **assignment})
+    report["trials"] = rows
+    report["score"] = campaign_score(rows)
+    report["status"] = "scored" if qualifies and all(
+        report["score"]["arms"][arm]["unavailable"] == 0 for arm in roots
+    ) else "inconclusive"
+    return report, 0 if report["status"] == "scored" else 2
 
 
 def _client_version(executable: str) -> dict[str, Any]:
@@ -1246,6 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true", help="run exactly one paired trial")
     mode.add_argument("--paired", action="store_true", help="compare plain, starter, and optional candidate arms")
+    mode.add_argument("--preflight", action="store_true", help="qualify the client on one synthetic positive control")
+    mode.add_argument("--campaign", action="store_true", help="plan or run the maintainer's end-to-end benchmark")
     mode.add_argument(
         "--skill-comparison",
         action="store_true",
@@ -1263,7 +1530,53 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-seconds", type=int, default=RUN_TIMEOUT_SECONDS, help="per-invocation hard timeout")
     parser.add_argument("--json", action="store_true", help="emit the sanitized report as JSON")
     parser.add_argument("--dry-run", action="store_true", help="print the planned command without invoking Codex")
+    parser.add_argument("--frozen-artifact", type=Path, help="clean starter matching the frozen campaign identity")
+    parser.add_argument("--candidate-artifact", type=Path, help="reviewed clean starter for the candidate")
+    parser.add_argument("--candidate-sha256", help="pinned candidate artifact SHA-256")
+    parser.add_argument("--client-version", help="exact expected codex --version for a campaign")
+    parser.add_argument("--model", help="model selected for all campaign arms")
+    parser.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), help="reasoning effort for all campaign arms")
+    parser.add_argument("--campaign-seconds", type=int, help="whole live campaign time ceiling")
     args = parser.parse_args(argv)
+    if args.timeout_seconds < 1:
+        parser.error("--timeout-seconds must be positive")
+    campaign_options = (
+        args.frozen_artifact, args.candidate_artifact, args.candidate_sha256,
+        args.client_version, args.model, args.effort, args.campaign_seconds,
+    )
+    if args.campaign:
+        if any((args.fixture, args.scenario, args.baseline_source, args.candidate_source, args.runs)):
+            parser.error("--campaign has its own fixed fixtures and seed count")
+        if args.campaign_seconds is not None and args.campaign_seconds < 1:
+            parser.error("--campaign-seconds must be positive")
+        report = campaign_plan(args.timeout_seconds, args.campaign_seconds or 900)
+        report["identity"]["candidate_expected"] = args.candidate_sha256
+        report["requested_settings"] = {
+            "model": args.model, "reasoning_effort": args.effort, "client": args.client_version,
+        }
+        if args.dry_run:
+            _print_report(report, args.json)
+            return 0
+        if not all(campaign_options):
+            parser.error("a live campaign requires pinned artifacts, client version, model, effort, and a campaign time ceiling")
+        try:
+            report, status = run_campaign(
+                report, frozen=args.frozen_artifact, candidate=args.candidate_artifact,
+                candidate_identity=args.candidate_sha256, model=args.model, effort=args.effort,
+                client_version=args.client_version,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        _print_report(report, args.json)
+        return status
+    if any(campaign_options):
+        parser.error("artifact, client, model, effort, and campaign budget options require --campaign")
+    if args.preflight:
+        if any((args.fixture, args.scenario, args.baseline_source, args.candidate_source, args.dry_run, args.runs)):
+            parser.error("--preflight accepts only --timeout-seconds and --json")
+        report, status = run_preflight(args.timeout_seconds)
+        _print_report(report, args.json)
+        return status
     runs = 1 if args.runs is None else args.runs
     if args.smoke and args.runs is not None:
         parser.error("--smoke always runs one trial and cannot be combined with --runs")

@@ -9,12 +9,12 @@ fi
 output_file="$(mktemp)"
 trap 'rm -f "$output_file"' EXIT
 
-if {
+if (
   for script in scripts/*.sh; do
-    bash -n "$script"
+    bash -n "$script" || exit "$?"
   done
   "$PYTHON_BIN" scripts/validate_template.py
-} >"$output_file" 2>&1; then
+) >"$output_file" 2>&1; then
   "$PYTHON_BIN" .codex/hooks/codex_hook.py emit-success lint
   cat "$output_file"
 else

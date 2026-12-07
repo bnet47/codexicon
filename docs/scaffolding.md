@@ -21,10 +21,15 @@ The starter carries the reusable Codex configuration, hooks, agent profiles, ski
 
 ## Starter smoke test
 
-Run the manager's local structural diagnostic from the new project:
+From the new project root, run the structural diagnostic and verify the
+pre-init harness on your platform:
 
 ```bash
-python scripts/codexicon.py doctor --root /path/to/new-project
+python scripts/codexicon.py doctor
+python scripts/codexicon.py verify
 ```
 
-The diagnostic may report informational source-manifest output, but it must report zero errors. The first product step remains `$discover`, which creates the new project's active root `SPEC.md`; `$init` then replaces the project command stubs after the contract is approved.
+Verification checks starter wiring and documentation, exercises task selection
+in a disposable directory, and runs the local credential scan. Start project
+work with `$discover`, then use `$init` to connect the lint and test entry
+points to the application.

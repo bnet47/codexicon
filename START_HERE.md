@@ -15,10 +15,9 @@ Do not add provider accounts, API keys, databases, or deployment services before
 
 ## 1. Create a clean project copy
 
-Use your normal template or repository creation flow. For a new local project, start with a fresh Git repository rather than retaining template history. Git initialization, remotes, commits, and pushes are explicit actions: ask Codex for them when wanted.
-
-When the source checkout is the Codexicon repository itself, create a clean
-starter instead of copying its development state:
+From a reviewed Codexicon source checkout, generate a clean starter.
+If you used GitHub's template button, treat that copy as the source for this
+command. GitHub copies the source's development records along with the harness.
 
 ```bash
 python scripts/codexicon.py scaffold /path/to/new-project
@@ -51,7 +50,8 @@ On native Windows:
 ./scripts/security.ps1
 ```
 
-All three commands should pass. At this stage they validate the template and its Codex safeguards, not an application stack.
+The commands check the pre-init harness, including a disposable task selection.
+After initialization, these entry points run the application's checks.
 
 `python scripts/codexicon.py doctor` diagnoses harness structure without assuming the project is still an unconfigured template. `python scripts/codexicon.py verify` runs the platform-native lint, test, and security scripts in canonical order.
 
@@ -97,7 +97,7 @@ Initialization should:
 2. fill the project identity in `AGENTS.md`, `README.md`, and `agent_docs/`;
 3. create the real source and test structure;
 4. replace the template command stubs with working setup, development, lint, and test commands;
-5. replace template CI with stack-specific CI;
+5. configure stack-specific CI that runs the canonical checks;
 6. create `.env.example` only if real environment variables are required, using names and non-secret examples only;
 7. update `.gitignore` for actual generated output;
 8. complete the applicable security and operations baseline in `agent_docs/`;
@@ -113,6 +113,22 @@ Tell Codex about fixed technology, hosting, runtime, or compatibility constraint
 Initialization does not authorize a commit, remote, push, or deployment. State those requests explicitly if wanted.
 
 ## 4. Build the first useful slice
+
+Try a small CLI example in a disposable starter or adopted project. From the
+maintainer checkout, copy `tests/fixtures/first_change_cli.py` to `report.py`
+in that project. Remove the `if values else None` guard to reproduce the
+defect. Ask Codex to return count zero and a null mean on empty input while
+preserving the existing result for numeric input.
+
+Run `python report.py` before and after the change. After the repair, it should
+exit zero and emit `{"count": 0, "mean": null}`. Run `python report.py 2 4`
+and check count 2 and mean 3. Use `$discover` to record the CLI's behavior
+if the project needs its first contract. Use `$quick` for a known repair
+covered by that contract. For a
+multi-step change, capture observable checks in SPEC and track them in TASKS.
+At handoff, include the changed path and both command results. Open a fresh
+Codex session, read the handoff, and rerun the checks. Record the entry point,
+inputs and expected output in `agent_docs/operations.md`.
 
 Start with the smallest complete behavior that proves value. Describe the outcome and done conditions rather than prescribing every edit.
 
@@ -211,7 +227,7 @@ related, and within the declared system boundary, with authority, product,
 schema/data, security, destructive, credential, production, migration, legal,
 external-write, publication, or deployment changes escalated explicitly.
 
-Use `docs/evals/capability-matrix.md` for evidence claims. It distinguishes
+Use the [maintainer capability matrix](https://github.com/bnet47/codexicon/blob/main/docs/evals/capability-matrix.md) for evidence claims. It distinguishes
 deterministic fixtures from live-client behavior with versions/dates,
 denominators, expected/observed outcomes, and explicit unmeasured fields; raw
 tool names are not compatibility evidence.

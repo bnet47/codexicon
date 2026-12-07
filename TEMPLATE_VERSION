@@ -1,6 +1,13 @@
-2.11.0
+2.12.0
 
-Status: Release candidate 2026-09-12
+Status: Release candidate 2026-12-08
+
+## 2.12.0 — Verified first change
+
+- Clean starters include portable pre-init checks and project-neutral guidance.
+- Adoption inspection summarizes compatible files and integration blockers.
+- Task selection can audit stale receipts and uncovered acceptance conditions.
+- Maintainers can qualify the CLI, validate benchmark artifacts, and reproduce an end-to-end comparison schedule.
 
 ## 2.11.0 — Bounded capability policy and evidence
 

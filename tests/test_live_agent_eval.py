@@ -173,6 +173,44 @@ class LiveAgentEvaluationTests(unittest.TestCase):
         self.assertTrue(result["invocation_started"])
         self.assertNotIn("secret", json.dumps(result))
 
+    def test_partial_events_and_usage_are_allowlisted(self) -> None:
+        def timeout_runner(*args, **kwargs):
+            stdout = b'{"type":"thread.started"}\n{"type":"turn.started"}\n{"type":"private-value"}\n{'
+            raise subprocess.TimeoutExpired(args[0], 3, output=stdout, stderr=b"private-output")
+
+        with tempfile.TemporaryDirectory() as name:
+            workspace = Path(name)
+            result = EVAL.invoke_codex("codex", workspace, "prompt", runner=timeout_runner)
+            events = EVAL.sanitize_events(
+                '{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":1,"cached_input_tokens":false,"unexpected":2}}',
+                "", workspace, include_excerpt=False,
+            )
+        metadata = result["event_metadata"]
+        self.assertEqual(metadata["first_event"], "thread.started")
+        self.assertEqual(metadata["last_turn"], "turn.started")
+        self.assertEqual(metadata["non_json_line_count"], 1)
+        self.assertEqual(events["usage"], {"input_tokens": 3, "output_tokens": 1})
+        self.assertNotIn("private-", json.dumps(result))
+
+    def test_guidance_probe_requires_a_completed_final_agent_message(self) -> None:
+        nonce = "probe-fixture"
+        events = [
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "command_execution", "text": nonce}},
+            {"type": "turn.completed"},
+        ]
+
+        def observed():
+            return EVAL.sanitize_events(
+                "\n".join(map(json.dumps, events)), "", ROOT, include_excerpt=False, expected_ack=nonce,
+            )["guidance_probe"]
+
+        self.assertEqual(observed(), "absent")
+        events.insert(2, {"type": "item.completed", "item": {"type": "agent_message", "text": nonce}})
+        self.assertEqual(observed(), "observed")
+        events[-1]["type"] = "turn.failed"
+        self.assertEqual(observed(), "absent")
+
     def test_report_schema_has_smoke_denominator_and_unmeasured_metrics(self) -> None:
         def fake_codex(*args, **kwargs):
             fixture = Path(kwargs["cwd"])
@@ -217,6 +255,69 @@ class LiveAgentEvaluationTests(unittest.TestCase):
 
 
 class PairedRunnerTests(unittest.TestCase):
+    def test_campaign_is_reproducible_and_dry_run_never_invokes_client(self) -> None:
+        with patch.object(EVAL, "run_campaign") as run:
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(EVAL.main(["--campaign", "--dry-run", "--json"]), 0)
+            run.assert_not_called()
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["denominator"]["planned_arm_trials"], 48)
+        self.assertEqual(report["assignments"], EVAL.campaign_plan(90, 900)["assignments"])
+        first_arms = [report["assignments"][index]["arm"] for index in range(0, 48, 4)]
+        self.assertEqual(set(first_arms), set(EVAL.CAMPAIGN_ARMS))
+
+    def test_campaign_pairs_count_valid_timeouts_and_exclude_unavailable(self) -> None:
+        rows = EVAL.campaign_plan(2, 20)["assignments"]
+        for trial in rows:
+            trial["invocation_started"] = trial["arm"] != "spec-kit"
+            trial["accepted"] = trial["arm"] == "candidate"
+            trial["elapsed_seconds"] = 2
+            trial["trial_status"] = (
+                "unavailable" if trial["arm"] == "spec-kit"
+                else "completed" if trial["accepted"] else "timed_out"
+            )
+        result = EVAL.campaign_score(rows)
+        self.assertEqual(result["candidate_pairs"]["bare"]["wins"], 12)
+        self.assertEqual(result["candidate_pairs"]["spec-kit"]["ineligible"], 12)
+        self.assertEqual(result["arms"]["bare"]["timed_out"], 12)
+
+    def test_campaign_rejects_mismatched_source_without_launching_client(self) -> None:
+        try:
+            from scripts.scaffold import scaffold
+            from scripts.release import check_release
+        except ImportError:
+            self.fail("missing scaffold and release tooling")
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / "starter"
+            scaffold(artifact, source=ROOT)
+            digest = check_release(ROOT)["starter"]["artifact_sha256"]
+            self.assertEqual(EVAL.reviewed_artifact(artifact, digest), digest)
+            with patch.object(EVAL, "_client_version") as client:
+                with self.assertRaisesRegex(ValueError, "pinned identity"):
+                    EVAL.run_campaign(
+                        EVAL.campaign_plan(2, 20), frozen=artifact, candidate=artifact,
+                        candidate_identity=digest, model="test", effort="low", client_version="test",
+                    )
+                client.assert_not_called()
+
+    def test_established_campaign_arm_keeps_native_commands_through_adoption(self) -> None:
+        from scripts.scaffold import scaffold
+
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            artifact = parent / "starter"
+            workspace = parent / "workspace"
+            scaffold(artifact, source=ROOT)
+            EVAL.autonomy.prepare_arm(
+                workspace, fixture_id="established", prepared_contract=False, starter_artifact=artifact,
+            )
+            self.assertTrue((workspace / ".codexicon.lock.json").is_file())
+            self.assertFalse((workspace / "SPEC.md").exists())
+            self.assertIn("unittest test_calculator", (workspace / "scripts/test.ps1").read_text())
+            self.assertEqual(EVAL.autonomy.verify_fixture(workspace, "established")["status"], "failed")
+            (workspace / "calculator.py").write_text("def add(left, right):\n    return left + right\n")
+            self.assertEqual(EVAL.autonomy.verify_fixture(workspace, "established")["status"], "passed")
+
     def test_paired_runner_uses_same_prompt_and_records_unobserved_pickup(self) -> None:
         prompts = []
         inputs = []

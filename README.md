@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/bnet47/codexicon/actions/workflows/ci.yml"><img src="https://github.com/bnet47/codexicon/actions/workflows/ci.yml/badge.svg" alt="Template CI"></a>
-  <a href="TEMPLATE_VERSION"><img src="https://img.shields.io/badge/template-v2.11.0-339cff.svg" alt="Template version 2.11.0"></a>
+  <a href="TEMPLATE_VERSION"><img src="https://img.shields.io/badge/template-v2.12.0-339cff.svg" alt="Template version 2.12.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-46a862.svg" alt="MIT License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-f39a56.svg" alt="Python 3.10 or newer"></a>
 </p>
@@ -21,7 +21,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/new?template_name=codexicon&amp;template_owner=bnet47"><strong>Use this template →</strong></a>
+  <a href="docs/scaffolding.md"><strong>Create a clean starter →</strong></a>
   ·
   <a href="#adopt-into-an-existing-repository"><strong>Adopt into an existing repo →</strong></a>
 </p>
@@ -36,7 +36,7 @@
 
 | Start clean or adopt safely | Route work by intent | Verify before external effect |
 |---|---|---|
-| Use the GitHub template for a new project, or inspect compatibility before integrating into an established repository. | Match the workflow to uncertainty and risk, from discovery through implementation, review, and release readiness. | Require fresh evidence before commits, pushes, deployments, messages, spend, or production changes. |
+| Generate a clean starter for a new project, or inspect compatibility before integrating into an established repository. | Match the workflow to uncertainty and risk, from discovery through implementation, review, and release readiness. | Require fresh evidence before commits, pushes, deployments, messages, spend, or production changes. |
 
 <p align="center">
   <a href="https://github.com/bnet47/codexicon/releases/latest"><img src="https://img.shields.io/github/v/release/bnet47/codexicon?display_name=tag&amp;label=latest%20release" alt="Latest Codexicon release"></a>
@@ -52,7 +52,7 @@
 | Create a new project | Adopt into an established repository |
 |---|---|
 | Begin with a clean harness, define the product before the stack, then initialize only what the project needs. | Inspect compatibility first, preserve project-owned work, and apply only reviewed harness files. |
-| **[Create from the GitHub template →](https://github.com/new?template_name=codexicon&template_owner=bnet47)** | **[Read the adoption guide →](docs/codex.md#adoption-diagnostics-and-updates)** |
+| **[Create a clean starter →](docs/scaffolding.md)** | **[Read the adoption guide →](docs/codex.md#adoption-diagnostics-and-updates)** |
 
 Codexicon is intentionally not an application starter or a framework opinion. It gives Codex durable operating rules, progressive workflows, canonical checks, and clear authority boundaries—then leaves product and technology choices to the evidence in the project.
 
@@ -91,7 +91,7 @@ The harness also keeps external context in its proper place: integrations begin 
 
 ### New repository
 
-1. Select **[Use this template](https://github.com/new?template_name=codexicon&template_owner=bnet47)** and create a repository.
+1. From a reviewed local Codexicon checkout, run `python scripts/codexicon.py scaffold ../my-project`. GitHub's template button copies the maintainer source, including its development contract and task history. [Clean starter guide](docs/scaffolding.md)
 2. Open Codex at the repository root.
 3. Review `AGENTS.md`, `.codex/config.toml`, and `.codex/hooks.json` before trusting the project configuration.
 4. Verify the baseline:
@@ -430,7 +430,7 @@ Template releases are recorded in [`TEMPLATE_VERSION`](TEMPLATE_VERSION). Projec
 Maintainers can verify a release identity locally before Ship:
 
 ```bash
-python scripts/release.py check --tag v2.11.0
+python scripts/release.py check --tag v2.12.0
 ```
 
 The check requires the supplied tag to match the canonical version and reproduces the clean starter twice, without invoking Git or reading the development contract and task ledger.

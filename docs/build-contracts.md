@@ -310,6 +310,12 @@ python scripts/codexicon.py tasks-unblock T-001 --reason "input received"
 python scripts/codexicon.py tasks-reopen T-001 --reason "regression found"
 ```
 
+Run `python scripts/codexicon.py tasks-next --audit-evidence --json` to see
+completed task receipts, uncovered acceptance IDs, and missing final checks
+while another task is still runnable. Preserve the old receipt as history
+before reopening a task. Rerun its declared checks and record the actual
+result with `tasks-done`. A failed recheck leaves the task unfinished.
+
 ## One contract and one Build vocabulary
 
 All implementation entry points converge on the root `SPEC.md` and `TASKS.md`:

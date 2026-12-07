@@ -1567,7 +1567,9 @@ def codexicon_manager_classification(command: str) -> str | None:
         return positional, True, seen
 
     if subcommand in {"spec-check", "tasks-next"}:
-        positional, valid, _ = option_values({"--root"}, boolean={"--json"} if subcommand == "tasks-next" else set())
+        positional, valid, _ = option_values(
+            {"--root"}, boolean={"--json", "--audit-evidence"} if subcommand == "tasks-next" else set()
+        )
         return "inspection" if valid and not positional else None
 
     if subcommand in {"inspect", "doctor", "resume"}:

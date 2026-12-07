@@ -1,5 +1,11 @@
 # Capability matrix and evidence boundaries
 
+Run `python scripts/live_agent_eval.py --preflight --timeout-seconds 45 --json`
+to qualify a client with one independently scored synthetic control. The report
+preserves event classes on timeout and records usage when the client emits it.
+The December 8 preflight completed on Windows and failed its independent
+grader. The campaign stayed at zero scored attempts. [Scorecard](harness-comparison.md)
+
 This matrix is the capability evidence for T-026/R-026/I-020/A-026. It records
 what was observed, how it was observed, and what remains unavailable. A green
 local fixture is evidence about the fixture and its repository checks; it is
